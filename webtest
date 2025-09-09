@@ -1,0 +1,188 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import * as XLSX from "xlsx";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
+import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Download, FileSpreadsheet, Play, RotateCcw, Upload, Timer } from "lucide-react";
+
+
+// --- Types ---
+type QuestionType = "MCQ" | "SHORT";
+
+
+type RawRow = {
+Subject?: number | string;
+QuestionType?: QuestionType | string;
+Question?: string;
+OptionA?: string;
+OptionB?: string;
+OptionC?: string;
+OptionD?: string;
+CorrectAnswer?: string;
+Solution?: string;
+};
+
+
+type Question = {
+id: string;
+subject: 1 | 2 | 3;
+type: QuestionType;
+text: string;
+options?: { key: "A" | "B" | "C" | "D"; text: string }[];
+answer: string; // "A"/"B"/"C"/"D" for MCQ, or free text for SHORT
+solution?: string;
+};
+
+
+type Quotas = { s1: number; s2: number; s3: number };
+
+
+// --- Helpers ---
+function shuffle<T>(arr: T[]): T[] {
+const a = [...arr];
+for (let i = a.length - 1; i > 0; i--) {
+const j = Math.floor(Math.random() * (i + 1));
+[a[i], a[j]] = [a[j], a[i]];
+}
+return a;
+}
+
+
+function safeStr(x: any): string {
+return (x ?? "").toString().trim();
+}
+
+
+function normalizeSubject(v: any): 1 | 2 | 3 {
+const n = parseInt(v, 10);
+if (n === 1 || n === 2 || n === 3) return n;
+return 1; // fallback
+}
+
+
+function isNonEmpty(s?: string) {
+return !!s && s.trim().length > 0;
+}
+
+
+function parseWorkbookToQuestions(wb: XLSX.WorkBook): Question[] {
+const sheet = wb.Sheets[wb.SheetNames[0]];
+const rows: RawRow[] = XLSX.utils.sheet_to_json(sheet, { defval: "" });
+
+
+const qs: Question[] = [];
+rows.forEach((r, idx) => {
+const subject = normalizeSubject(r.Subject);
+const qTypeRaw = safeStr(r.QuestionType).toUpperCase();
+const type: QuestionType = qTypeRaw === "SHORT" ? "SHORT" : "MCQ";
+
+
+const qText = safeStr(r.Question);
+const solution = safeStr(r.Solution);
+
+
+let answer = safeStr(r.CorrectAnswer);
+
+
+// Build options if MCQ
+let options: Question["options"] | undefined;
+if (type === "MCQ") {
+const A = safeStr(r.OptionA);
+const B = safeStr(r.OptionB);
+const C = safeStr(r.OptionC);
+const D = safeStr(r.OptionD);
+options = [
+{ key: "A", text: A },
+{ key: "B", text: B },
+{ key: "C", text: C },
+{ key: "D", text: D },
+].filter(o => isNonEmpty(o.text));
+
+
+// Normalize correct answer to A/B/C/D
+const ansKey = answer.toUpperCase();
+if (["A", "B", "C", "D"].includes(ansKey)) {
+answer = ansKey;
+} else {
+// Try to match by text
+const found = options.find(o => o.text === answer);
+answer = found ? found.key : "";
+}
+}
+
+
+if (!isNonEmpty(qText)) return; // skip blank
+
+
+qs.push({
+id: `q_${idx}`,
+subject,
+type,
+text: qText,
+options,
+answer,
+solution,
+});
+});
+return qs;
+}
+
+
+function sampleExam(all: Question[], quotas: Quotas): Question[] {
+const bySub: Record<1 | 2 | 3, Question[]> = { 1: [], 2: [], 3: [] };
+all.forEach(q => bySub[q.subject].push(q));
+
+
+const take = (arr: Question[], n: number) => shuffle(arr).slice(0, Math.min(n, arr.length));
+
+
+const s1 = take(bySub[1], quotas.s1);
+const s2 = take(bySub[2], quotas.s2);
+const s3 = take(bySub[3], quotas.s3);
+
+
+return shuffle([...s1, ...s2, ...s3]).map((q, i) => ({ ...q, id: `${q.id}_e${i}` }));
+}
+
+
+function formatTime(sec: number) {
+const h = Math.floor(sec / 3600);
+const m = Math.floor((sec % 3600) / 60);
+const s = sec % 60;
+return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+
+function csvEscape(v: string) {
+const s = v.replaceAll('"', '""');
+return `"${s}"`;
+}
+
+
+function downloadCSV(filename: string, rows: string[][]) {
+const csv = rows.map(r => r.map(csvEscape).join(",")).join("\n");
+const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+const url = URL.createObjectURL(blob);
+const a = document.createElement("a");
+a.href = url;
+a.download = filename;
+document.body.appendChild(a);
+a.click();
+document.body.removeChild(a);
+URL.revokeObjectURL(url);
+}
+
+
+// --- Main Component ---
+export default function MockExamApp() {
+const [allQuestions, setAllQuestions] = useState<Question[]>([]);
+const [fileName, setFileName] = useState<string>("");
+const [quotas, setQuotas] = useState<Quotas>({ s1: 20, s2: 30, s3: 50 });
+const [durationSec, setDurationSec] = useState<number>(2 * 60 * 60); // 2 hours default
+
+
+const [exam, setExam] = useState<Question[]>([]);
+const [answers, setAnswers] = useState<Record<string, string>>({});
+const [started, setStarted] = useState(false);
